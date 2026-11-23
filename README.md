@@ -1,182 +1,137 @@
-﻿# OAuth2 / OIDC Secured E-Commerce Microservices (Keycloak)
+﻿# OAuth2 OIDC Keycloak Microservices
+
+![Java](https://img.shields.io/badge/Java-21-007396?logo=openjdk&logoColor=white)
+![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.3.5-6DB33F?logo=springboot&logoColor=white)
+![Angular](https://img.shields.io/badge/Angular-18-DD0031?logo=angular&logoColor=white)
+![Keycloak](https://img.shields.io/badge/Keycloak-24.0.5-4D4D4D?logo=keycloak&logoColor=white)
+![OAuth2](https://img.shields.io/badge/Security-OAuth2%20%2F%20OIDC-0F172A)
+![License](https://img.shields.io/badge/License-Educational-blue)
+
+E-commerce microservices demo secured with Keycloak (OAuth2/OIDC). An Angular SPA authenticates users, calls two Spring Boot resource servers with a JWT, and `order-service` enriches orders by calling `inventory-service` through OpenFeign with the same JWT.
 
 ## Domain context
-This project models a small e-commerce domain split into two independently deployable services. `inventory-service` owns the product catalog (identifier, name, unit price, available quantity). `order-service` owns customer orders, each composed of order lines (`ProductItem`) that reference products by identifier, quantity, and captured unit price. A browser-based Angular client consumes both services on behalf of authenticated users.
+- `inventory-service` owns the product catalog (id, name, price, quantity).
+- `order-service` owns orders and order lines (`ProductItem`) that reference products by id.
+- The Angular frontend consumes both services on behalf of the authenticated user.
 
-The domain is intentionally distributed: orders do not duplicate the full product record, they reference products owned by the inventory service. This reflects a common microservice boundary where one service is the source of truth for catalog data and another is the source of truth for orders.
+The split is intentional: inventory is the source of truth for products, orders is the source of truth for orders.
 
 ## Problem addressed
-In a distributed setup, protecting each service with isolated credentials or trusting internal network calls is insufficient. The system must answer three concrete questions consistently across components: who is the caller, what roles the caller holds, and how a downstream service can trust that identity when it is called indirectly by another service.
-
-Without a centralized identity provider, each service would need its own authentication logic and user store, leading to duplicated security code and inconsistent authorization decisions. Without token propagation, `order-service` could not safely call `inventory-service` on behalf of the original user, and would either have to expose inventory data without user context or use a brittle shared secret.
+- Each service must know **who** is calling and **which roles** they have.
+- Without a central IdP, authentication logic and user data would be duplicated across services.
+- When `order-service` calls `inventory-service`, it must forward the user identity; otherwise inventory would have to trust internal calls blindly.
 
 ## How the architecture resolves it
-Keycloak acts as the centralized OAuth2 / OpenID Connect identity provider (`glsid-realm`). The Angular SPA (`ecom-client-angular`, public client) authenticates users with the Authorization Code flow (+ PKCE, SSO check) and receives signed JWT access tokens containing `realm_access.roles`.
+- Keycloak (`glsid-realm`) is the central OAuth2/OIDC provider. The Angular SPA (`ecom-client-angular`) uses Authorization Code + PKCE and receives a JWT containing `realm_access.roles`.
+- Both backends are stateless resource servers. They validate JWTs against Keycloak JWKs, map roles with `JwtAuthConverter` (`realm_access.roles` -> `ROLE_*`), and enforce access rules:
+  - `inventory-service`: `GET /api/products` requires `ROLE_admin`; `GET /api/products/{id}` requires `ROLE_user` or `ROLE_admin`.
+  - `order-service`: `GET /api/orders` and `GET /api/orders/{id}` require `ROLE_user` or `ROLE_admin`.
+- `order-service` uses OpenFeign (`InventoryRestClient`). `FeignInterceptor` forwards the current `Authorization: Bearer <token>`, so inventory applies the same user/role checks for direct and service-to-service calls.
 
-Both Spring Boot services are configured as stateless OAuth2 Resource Servers. They validate JWT signatures against Keycloak's JWK Set (`http://localhost:8080/realms/glsid-realm/protocol/openid-connect/certs`), extract roles with a custom `JwtAuthConverter` that maps `realm_access.roles` to Spring Security authorities prefixed with `ROLE_`, and enforce access with method security:
+## Services and accounts
 
-- `inventory-service`: `GET /api/products` requires `ROLE_admin`; `GET /api/products/{id}` requires `ROLE_user` or `ROLE_admin`.
-- `order-service`: `GET /api/orders` and `GET /api/orders/{id}` require `ROLE_user` or `ROLE_admin`.
+| Component | URL / Port | Notes |
+|---|---|---|
+| Keycloak | `http://localhost:8080` | Realm `glsid-realm` (auto-imported) |
+| inventory-service | `http://localhost:8087` | Product API (H2) |
+| order-service | `http://localhost:8088` | Order API + Feign relay (H2) |
+| frontend | `http://localhost:4200` | Angular SPA |
 
-For service-to-service calls, `order-service` uses an OpenFeign client (`InventoryRestClient`) to fetch product details for each order line. A `FeignInterceptor` reads the current `JwtAuthenticationToken` from the Spring `SecurityContextHolder` and forwards the original `Authorization: Bearer <token>` header. This token relay preserves the end-user identity and roles end-to-end, so `inventory-service` applies the same authorization rules regardless of whether the caller is the browser or `order-service`.
+| Username | Password | Roles | Expected access |
+|---|---|---|---|
+| `user1` | `1234` | `user` | Orders allowed, Products denied (`403`) |
+| `user2` | `1234` | `user`, `admin` | Orders and Products allowed |
 
-The data flow is:
-
-```text
-Angular SPA (:4200, keycloak-angular)
-   |-- OIDC login / SSO ------------------> Keycloak (:8080, realm: glsid-realm)
-   |-- GET /api/products + Bearer JWT ---> inventory-service (:8087, H2)
-   '-- GET /api/orders   + Bearer JWT ---> order-service (:8088, H2)
-                                                 |
-                                                 | Feign + Bearer JWT relay
-                                                 v
-                                            inventory-service (:8087, /api/products/{id})
-```
-
-## Project structure
-```text
-oauth2-oidc-keycloak-microservices/
-|-- docker-compose.yml                          # Keycloak 24.0.5 (start-dev, realm import)
-|-- keycloak/
-|   `-- glsid-realm.json                         # Realm, roles, users, clients
-|-- inventory-service/                          # Spring Boot 3 / Java 21, port 8087
-|   |-- pom.xml
-|   `-- src/main/java/io/github/hichambenhsine/inventory/
-|       |-- InventoryServiceApplication.java    # Bootstraps H2 product data
-|       |-- entities/Product.java
-|       |-- repo/ProductRepository.java
-|       |-- security/JwtAuthConverter.java      # realm_access.roles -> ROLE_*
-|       |-- security/SecurityConfig.java        # Stateless JWT resource server + CORS
-|       `-- web/ProductController.java          # /api/products endpoints
-|-- order-service/                              # Spring Boot 3 / Java 21, port 8088
-|   |-- pom.xml
-|   `-- src/main/java/io/github/hichambenhsine/order/
-|       |-- OrderServiceApplication.java        # Bootstraps H2 order data, @EnableFeignClients
-|       |-- entities/Order.java                 # @Table("orders"), EAGER items
-|       |-- entities/ProductItem.java           # @Transient Product, WRITE_ONLY order
-|       |-- entities/OrderState.java
-|       |-- model/Product.java                  # Feign projection of inventory product
-|       |-- repo/OrderRepository.java
-|       |-- repo/ProductItemRepository.java
-|       |-- clients/InventoryRestClient.java    # OpenFeign client
-|       |-- security/FeignInterceptor.java      # Relays Bearer JWT to inventory-service
-|       |-- security/JwtAuthConverter.java
-|       |-- security/SecurityConfig.java
-|       `-- web/OrderRestController.java        # /api/orders endpoints + enrichment
-|-- frontend/                                   # Angular 18 (NgModule) + Bootstrap, port 4200
-|   `-- src/app/
-|       |-- guards/auth.guard.ts                # KeycloakAuthGuard + route role check
-|       |-- models/                              # Product, Order, ProductItem interfaces
-|       |-- services/                           # InventoryService, OrderService (HttpClient)
-|       `-- components/                         # products, orders, order-details
-|-- docs/
-|   |-- class-diagram.mmd                       # Mermaid class diagram
-|   `-- screenshots/                            # Place captured screenshots here
-`-- README.md
-```
-
-## UML class diagram
-The class diagram source is available at [`docs/class-diagram.mmd`](docs/class-diagram.mmd).
-
-```mermaid
-classDiagram
-    direction LR
-
-    class Product {
-      +String id
-      +String name
-      +double price
-      +int quantity
-    }
-
-    class ProductRepository {
-      <<interface>>
-      +findAll() List~Product~
-      +findById(id) Optional~Product~
-    }
-
-    class ProductController {
-      +getProducts() List~Product~
-      +getProductById(id) Product
-    }
-
-    class Order {
-      +String id
-      +LocalDate date
-      +OrderState state
-    }
-
-    class OrderState {
-      <<enumeration>>
-      PENDING
-      CONFIRMED
-      CANCELED
-    }
-
-    class ProductItem {
-      +String id
-      +String productId
-      +int quantity
-      +double unitPrice
-    }
-
-    class OrderRestController {
-      +getOrders() List~Order~
-      +getOrderById(id) Order
-    }
-
-    class InventoryRestClient {
-      <<interface>>
-      +getProductById(id) Product
-    }
-
-    class JwtAuthConverter {
-      +convert(jwt) AbstractAuthenticationToken
-    }
-
-    class SecurityConfig {
-      +securityFilterChain(http) SecurityFilterChain
-      +corsConfigurationSource() CorsConfigurationSource
-    }
-
-    class FeignInterceptor {
-      +apply(template) void
-    }
-
-    ProductRepository --> Product : manages
-    ProductController --> ProductRepository : uses
-    ProductController ..> JwtAuthConverter : secured by
-
-    Order "1" *-- "many" ProductItem : contains
-    Order --> OrderState : state
-    ProductItem --> Product : transient product
-    OrderRestController --> Order : returns
-    OrderRestController --> InventoryRestClient : enriches products
-    InventoryRestClient ..> Product : fetches
-    OrderRestController ..> JwtAuthConverter : secured by
-    FeignInterceptor ..> InventoryRestClient : adds Bearer JWT
-```
-
-## Keycloak provisioning
-The realm is imported automatically on first start by the Keycloak container.
-
-- Realm: `glsid-realm`
-- Realm roles: `user`, `admin`
-- Users (password `1234`, non-temporary):
-  - `user1` / `user1@gmail.com` -> role `user`
-  - `user2` / `user2@gmail.com` -> roles `user`, `admin`
-- Clients:
-  - `ecom-client-angular` (public, Authorization Code + Direct Access Grants, redirect `http://localhost:4200/*`, web origin `http://localhost:4200`)
-  - `ecom-service-client` (confidential, service account enabled, secret `ecom-secret`)
+Keycloak admin console: `http://localhost:8080` (`admin` / `admin`).
 
 ## Prerequisites
+
 - Java 21
 - Maven 3.9+
 - Node.js 20+ and npm
-- Docker Desktop (for Keycloak)
+- Docker Desktop
+
+## Run the system
+
+### 1. Start Keycloak
+```bash
+docker compose up -d
+```
+Wait until this URL returns JSON:
+```bash
+curl http://localhost:8080/realms/glsid-realm/.well-known/openid-configuration
+```
+
+### 2. Start inventory-service
+```bash
+cd inventory-service
+mvn spring-boot:run
+```
+
+### 3. Start order-service
+```bash
+cd order-service
+mvn spring-boot:run
+```
+
+### 4. Start frontend
+```bash
+cd frontend
+npm install
+npm start
+```
+
+## GUI walkthrough
+
+### Keycloak (admin)
+1. Open `http://localhost:8080` and sign in with `admin` / `admin`.
+2. Switch realm to `glsid-realm`.
+3. Check:
+   - **Realm roles**: `user`, `admin`
+   - **Users**: `user1` (`user`), `user2` (`user`, `admin`)
+   - **Clients**: `ecom-client-angular` (public), `ecom-service-client` (confidential)
+
+### Angular app (end users)
+1. Open `http://localhost:4200` and click **Login**.
+2. Sign in as `user2` / `1234`:
+   - Navbar shows `user2` and roles `user`, `admin`.
+   - **Products** page is visible and loads `P01`–`P04`.
+   - **Orders** page loads orders.
+3. Log out, then sign in as `user1` / `1234`:
+   - Navbar shows `user1` and role `user`.
+   - **Products** menu is hidden (admin only). If `/products` is opened manually, access is blocked.
+   - **Orders** page loads orders; opening an order shows product details enriched via the Feign JWT relay.
+
+## Optional CLI verification (curl)
+
+Get tokens:
+
+```bash
+curl -X POST "http://localhost:8080/realms/glsid-realm/protocol/openid-connect/token" -H "Content-Type: application/x-www-form-urlencoded" -d "grant_type=password&client_id=ecom-client-angular&username=user1&password=1234"
+
+curl -X POST "http://localhost:8080/realms/glsid-realm/protocol/openid-connect/token" -H "Content-Type: application/x-www-form-urlencoded" -d "grant_type=password&client_id=ecom-client-angular&username=user2&password=1234"
+```
+
+Call APIs (replace `<TOKEN_USER1>` / `<TOKEN_USER2>`):
+
+```bash
+# No token -> 401 Unauthorized
+curl -i http://localhost:8087/api/products
+
+# user1 -> 403 Forbidden (products requires admin)
+curl -i http://localhost:8087/api/products -H "Authorization: Bearer <TOKEN_USER1>"
+
+# user2 -> 200 OK
+curl -i http://localhost:8087/api/products -H "Authorization: Bearer <TOKEN_USER2>"
+
+# user1 -> 200 OK (orders include enriched product details)
+curl -i http://localhost:8088/api/orders -H "Authorization: Bearer <TOKEN_USER1>"
+
+# user2 -> 200 OK
+curl -i http://localhost:8088/api/orders -H "Authorization: Bearer <TOKEN_USER2>"
+```
 
 ## Build and test
-Run backend unit tests (no Keycloak required):
 
 ```bash
 cd inventory-service
@@ -184,133 +139,16 @@ mvn clean test
 
 cd ../order-service
 mvn clean test
-```
 
-Build the Angular frontend:
-
-```bash
-cd frontend
+cd ../frontend
 npm install
 npm run build
 ```
 
-## Run the full system
-
-### 1. Start Keycloak
-From the repository root:
+## Stop
 
 ```bash
-docker compose up -d
+docker compose down
 ```
 
-Wait until the realm endpoint responds:
-
-```bash
-curl http://localhost:8080/realms/glsid-realm/.well-known/openid-configuration
-```
-
-Keycloak admin console: `http://localhost:8080` (admin / admin).
-
-### 2. Start inventory-service (port 8087)
-```bash
-cd inventory-service
-mvn spring-boot:run
-```
-
-### 3. Start order-service (port 8088)
-```bash
-cd order-service
-mvn spring-boot:run
-```
-
-### 4. Start the Angular frontend (port 4200)
-```bash
-cd frontend
-npm install
-npm start
-```
-
-Open `http://localhost:4200`.
-
-## OAuth2 / OIDC verification with curl
-
-### Obtain an access token (password grant, user1)
-```bash
-curl -X POST "http://localhost:8080/realms/glsid-realm/protocol/openid-connect/token" ^
-  -H "Content-Type: application/x-www-form-urlencoded" ^
-  -d "grant_type=password" ^
-  -d "client_id=ecom-client-angular" ^
-  -d "username=user1" ^
-  -d "password=1234"
-```
-
-### Obtain an access token (password grant, user2)
-```bash
-curl -X POST "http://localhost:8080/realms/glsid-realm/protocol/openid-connect/token" ^
-  -H "Content-Type: application/x-www-form-urlencoded" ^
-  -d "grant_type=password" ^
-  -d "client_id=ecom-client-angular" ^
-  -d "username=user2" ^
-  -d "password=1234"
-```
-
-### Refresh an access token
-```bash
-curl -X POST "http://localhost:8080/realms/glsid-realm/protocol/openid-connect/token" ^
-  -H "Content-Type: application/x-www-form-urlencoded" ^
-  -d "grant_type=refresh_token" ^
-  -d "client_id=ecom-client-angular" ^
-  -d "refresh_token=<REFRESH_TOKEN>"
-```
-
-### Client credentials grant (service client)
-```bash
-curl -X POST "http://localhost:8080/realms/glsid-realm/protocol/openid-connect/token" ^
-  -H "Content-Type: application/x-www-form-urlencoded" ^
-  -d "grant_type=client_credentials" ^
-  -d "client_id=ecom-service-client" ^
-  -d "client_secret=ecom-secret"
-```
-
-### Call secured APIs
-Replace `<TOKEN_USER1>` and `<TOKEN_USER2>` with the `access_token` values.
-
-```bash
-# Without token -> 401 Unauthorized
-curl -i http://localhost:8087/api/products
-
-# user1 token -> 403 Forbidden (products list requires admin)
-curl -i http://localhost:8087/api/products ^
-  -H "Authorization: Bearer <TOKEN_USER1>"
-
-# user2 token -> 200 OK (admin)
-curl -i http://localhost:8087/api/products ^
-  -H "Authorization: Bearer <TOKEN_USER2>"
-
-# user1 token -> 200 OK (orders list, includes enriched product details via Feign JWT relay)
-curl -i http://localhost:8088/api/orders ^
-  -H "Authorization: Bearer <TOKEN_USER1>"
-
-# user2 token -> 200 OK
-curl -i http://localhost:8088/api/orders ^
-  -H "Authorization: Bearer <TOKEN_USER2>"
-```
-
-## Screenshots
-Place captured screenshots in `docs/screenshots/` and reference them below.
-
-| Scenario | Screenshot |
-|---|---|
-| Keycloak realm / clients / users | `docs/screenshots/keycloak-realm.png` |
-| Angular login (Keycloak) | `docs/screenshots/login.png` |
-| Products page (user2 / admin) | `docs/screenshots/products-admin.png` |
-| Orders page (user1) | `docs/screenshots/orders-user1.png` |
-| Order details with enriched products | `docs/screenshots/order-details.png` |
-| 403 Forbidden (user1 on products) | `docs/screenshots/forbidden-user1-products.png` |
-
-## Notes
-- Both resource servers are stateless (`SessionCreationPolicy.STATELESS`) and use JWT validation only; no server-side session is created.
-- CORS is restricted to `http://localhost:4200` for the Angular development server.
-- H2 consoles are enabled for local inspection (`/h2-console`) and permitted by the security filter chain.
-- The Angular interceptor attaches bearer tokens only to requests targeting `http://localhost:8087` and `http://localhost:8088`.
-
+Stop Spring Boot and Angular with `Ctrl+C`.
