@@ -1,0 +1,11 @@
+.nav-link.active {
+  font-weight: 600;
+}
+
+.card {
+  border-radius: 0.75rem;
+}
+
+.table thead th {
+  white-space: nowrap;
+}

@@ -1,0 +1,51 @@
+<div class="d-flex justify-content-between align-items-center mb-3">
+  <div>
+    <h2 class="mb-0">Orders</h2>
+    <p class="text-muted mb-0">Orders served by <code>order-service</code> (port 8088), enriched via Feign from inventory.</p>
+  </div>
+  <span class="badge text-bg-success">User area</span>
+</div>
+
+<div *ngIf="loading" class="alert alert-secondary">Loading orders...</div>
+<div *ngIf="error" class="alert alert-danger">{{ error }}</div>
+
+<div class="card shadow-sm" *ngIf="!loading && !error">
+  <div class="table-responsive">
+    <table class="table table-striped table-hover align-middle mb-0">
+      <thead class="table-dark">
+        <tr>
+          <th>Order ID</th>
+          <th>Date</th>
+          <th>Status</th>
+          <th class="text-end">Items</th>
+          <th class="text-end">Total</th>
+          <th class="text-end">Action</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr *ngFor="let o of orders">
+          <td class="fw-semibold">{{ o.id }}</td>
+          <td>{{ o.date }}</td>
+          <td>
+            <span class="badge"
+              [ngClass]="{
+                'text-bg-warning': o.state === 'PENDING',
+                'text-bg-success': o.state === 'CONFIRMED',
+                'text-bg-secondary': o.state === 'CANCELED'
+              }">{{ o.state }}</span>
+          </td>
+          <td class="text-end">{{ o.productItems.length }}</td>
+          <td class="text-end">{{ orderTotal(o) | number:'1.2-2' }} USD</td>
+          <td class="text-end">
+            <button class="btn btn-sm btn-outline-primary" (click)="viewDetails(o.id)">
+              <i class="bi bi-eye me-1"></i>View Details
+            </button>
+          </td>
+        </tr>
+        <tr *ngIf="orders.length === 0">
+          <td colspan="6" class="text-center text-muted py-4">No orders found.</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</div>
