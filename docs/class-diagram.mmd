@@ -1,0 +1,76 @@
+﻿classDiagram
+    direction LR
+
+    class Product {
+      +String id
+      +String name
+      +double price
+      +int quantity
+    }
+
+    class ProductRepository {
+      <<interface>>
+      +findAll() List~Product~
+      +findById(id) Optional~Product~
+    }
+
+    class ProductController {
+      +getProducts() List~Product~
+      +getProductById(id) Product
+    }
+
+    class Order {
+      +String id
+      +LocalDate date
+      +OrderState state
+    }
+
+    class OrderState {
+      <<enumeration>>
+      PENDING
+      CONFIRMED
+      CANCELED
+    }
+
+    class ProductItem {
+      +String id
+      +String productId
+      +int quantity
+      +double unitPrice
+    }
+
+    class OrderRestController {
+      +getOrders() List~Order~
+      +getOrderById(id) Order
+    }
+
+    class InventoryRestClient {
+      <<interface>>
+      +getProductById(id) Product
+    }
+
+    class JwtAuthConverter {
+      +convert(jwt) AbstractAuthenticationToken
+    }
+
+    class SecurityConfig {
+      +securityFilterChain(http) SecurityFilterChain
+      +corsConfigurationSource() CorsConfigurationSource
+    }
+
+    class FeignInterceptor {
+      +apply(template) void
+    }
+
+    ProductRepository --> Product : manages
+    ProductController --> ProductRepository : uses
+    ProductController ..> JwtAuthConverter : secured by
+
+    Order "1" *-- "many" ProductItem : contains
+    Order --> OrderState : state
+    ProductItem --> Product : transient product
+    OrderRestController --> Order : returns
+    OrderRestController --> InventoryRestClient : enriches products
+    InventoryRestClient ..> Product : fetches
+    OrderRestController ..> JwtAuthConverter : secured by
+    FeignInterceptor ..> InventoryRestClient : adds Bearer JWT
